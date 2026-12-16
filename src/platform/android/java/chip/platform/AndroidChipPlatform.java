@@ -43,6 +43,24 @@ public final class AndroidChipPlatform {
     initChipStack();
   }
 
+  // for the CHIPoBLE peripheral (device role)
+  public void setBlePeripheral(ChipBlePeripheral peripheral) {
+    if (peripheral != null) {
+      nativeSetBlePeripheral(peripheral);
+    }
+  }
+
+  private native void nativeSetBlePeripheral(ChipBlePeripheral peripheral);
+
+  // for NetworkCommissioning WiFiDriver
+  public void setWifiManager(WifiManagerImpl manager) {
+    if (manager != null) {
+      nativeSetWifiManager(manager);
+    }
+  }
+
+  private native void nativeSetWifiManager(WifiManagerImpl manager);
+
   // for NFCCommissioningManager
   public NfcCommissioningManager getNFCCommissioningManager() {
     return mNfcCommissioningManager;

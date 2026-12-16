@@ -56,6 +56,14 @@ class MatterAppService : Service() {
           stopApp()
           stopService()
         }
+        MatterAppServiceConstants.ACTION_RESET_MATTER_APP_SERVICE -> {
+          Timber.i("Reset and shut down matter app service")
+          shutdownForReset()
+          // Nothing should keep running after a factory reset: leave the process cleanly, but
+          // give the BLE adapter name restore a moment to complete first.
+          android.os.Handler(android.os.Looper.getMainLooper())
+            .postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 600)
+        }
         else -> {}
       }
     }
@@ -107,6 +115,19 @@ class MatterAppService : Service() {
   private fun startApp(matterSettings: MatterSettings) {
     Timber.d("startApp()")
     matterApp.start(matterSettings)
+  }
+
+  /**
+   * Stops the Matter stack, the foreground service and this process' background work, so a factory
+   * reset leaves no lingering task behind. The user starts the app again manually.
+   */
+  fun shutdownForReset() {
+    Timber.d("shutdownForReset()")
+    // Stop advertising first: the BLE peripheral restores the original adapter name when
+    // advertising stops, and killing the process immediately would leave MATTER-xxxx behind.
+    matterApp.closeCommissioningWindow()
+    stopApp()
+    stopService()
   }
 
   private fun stopApp() {

@@ -24,6 +24,7 @@
 // Required to properly support underlying RFC3542-related fields to IPV6_PKTINFO
 // on Darwin.
 #define __APPLE_USE_RFC_3542
+#include <inet/PlatformNetworkBinding.h>
 #include <inet/UDPEndPointImplSockets.h>
 
 #include <lib/support/CodeUtils.h>
@@ -531,6 +532,8 @@ CHIP_ERROR UDPEndPointImplSockets::GetSocket(IPAddressType addressType)
         {
             return CHIP_ERROR_POSIX(errno);
         }
+        // Let the platform bind this socket to the network Matter should use (see the hook docs).
+        NotifyUdpSocketCreated(mSocket);
         CHIP_ERROR err = static_cast<System::LayerSockets *>(&GetSystemLayer())->StartWatchingSocket(mSocket, &mWatch);
         if (err != CHIP_NO_ERROR)
         {

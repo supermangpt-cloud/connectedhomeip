@@ -17,7 +17,7 @@ constructor(
 
   override suspend fun execute() {
     matterRepository.reset()
-    matterRepository.stopMatterAppService()
+    matterRepository.resetMatterAppService()
     sharedPreferencesRepository.deleteMatterSharedPreferences()
     sharedPreferencesRepository.setCommissioningDeviceCompleted(false)
     sharedPreferencesRepository.setCommissioningSequence(false)

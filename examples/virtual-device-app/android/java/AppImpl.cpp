@@ -18,7 +18,10 @@
 #include "AppImpl.h"
 #include "DeviceApp-JNI.h"
 
+#include <DeviceInfoProviderImpl.h>
+#include <app/clusters/network-commissioning/network-commissioning.h>
 #include <app/server/Server.h>
+#include <platform/android/NetworkCommissioningDriver.h>
 #include <lib/core/CHIPCore.h>
 #include <lib/core/DataModelTypes.h>
 #include <platform/CHIPDeviceLayer.h>
@@ -86,6 +89,55 @@ class FabricDelegate : public FabricTable::Delegate
 
 static FabricDelegate gFabricDelegate;
 
+// The code-driven LocalizationConfiguration / TimeFormatLocalization clusters
+// call GetDeviceInfoProvider() during init and abort when none is set.
+static DeviceLayer::DeviceInfoProviderImpl gDeviceInfoProvider;
+
+// The device app acts as a Wi-Fi commissionee: the phone controller hands us SSID and
+// credentials, and this driver makes Android join that network.
+static chip::app::Clusters::NetworkCommissioning::Instance gWiFiNetworkCommissioning(
+    chip::kRootEndpointId, &chip::DeviceLayer::NetworkCommissioning::AndroidWiFiDriver::GetInstance());
+
+namespace {
+bool gNetworkCommissioningRegistered = false;
+} // namespace
+
+CHIP_ERROR PostServerInit()
+{
+    // Each "Start" in the app restarts the Matter service, which runs this again in the same
+    // process. The data model registry outlives Server::Shutdown(), so re-registering must first
+    // drop the previous registration instead of failing (a failure here used to abort the app).
+    if (gNetworkCommissioningRegistered)
+    {
+        gWiFiNetworkCommissioning.Shutdown();
+        gNetworkCommissioningRegistered = false;
+    }
+
+    // Registered once the server's data-model registry exists; the Wi-Fi feature bit of the
+    // cluster is derived from the driver pointer we pass in.
+    CHIP_ERROR err = gWiFiNetworkCommissioning.Init();
+    if (err != CHIP_NO_ERROR)
+    {
+        ChipLogError(DeviceLayer, "NetworkCommissioning init failed: %" CHIP_ERROR_FORMAT, err.Format());
+        return err;
+    }
+    gNetworkCommissioningRegistered = true;
+
+    // Keep the operational record announced: some APs (phone hotspots in particular) do not
+    // forward multicast queries between clients, so controllers rely on our announcements.
+    chip::DeviceLayer::NetworkCommissioning::AndroidWiFiDriver::RefreshDnsSdAnnouncements();
+    return CHIP_NO_ERROR;
+}
+
+void PreServerShutdown()
+{
+    if (gNetworkCommissioningRegistered)
+    {
+        gWiFiNetworkCommissioning.Shutdown();
+        gNetworkCommissioningRegistered = false;
+    }
+}
+
 CHIP_ERROR PreServerInit()
 {
     /**
@@ -96,8 +148,10 @@ CHIP_ERROR PreServerInit()
      *
      */
 
-    chip::DeviceLayer::PlatformMgr().AddEventHandler(DeviceEventCallback, reinterpret_cast<intptr_t>(nullptr));
-    Server::GetInstance().GetFabricTable().AddFabricDelegate(&gFabricDelegate);
+    chip::DeviceLayer::SetDeviceInfoProvider(&gDeviceInfoProvider);
+
+    (void) chip::DeviceLayer::PlatformMgr().AddEventHandler(DeviceEventCallback, reinterpret_cast<intptr_t>(nullptr));
+    (void) Server::GetInstance().GetFabricTable().AddFabricDelegate(&gFabricDelegate);
 
     return CHIP_NO_ERROR;
 }

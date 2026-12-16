@@ -30,6 +30,7 @@ class MainFragment : Fragment() {
 
   private lateinit var binding: FragmentMainBinding
   private val viewModel by viewModels<MainViewModel>()
+
   private val sharedViewModel by activityViewModels<SharedViewModel>()
 
   private lateinit var onBackPressedCallback: OnBackPressedCallback
@@ -42,6 +43,7 @@ class MainFragment : Fragment() {
     Timber.d("onCreateView()")
     binding = DataBindingUtil.inflate(inflater, R.layout.fragment_main, container, false)
     binding.lifecycleOwner = viewLifecycleOwner
+
 
     return binding.root
   }

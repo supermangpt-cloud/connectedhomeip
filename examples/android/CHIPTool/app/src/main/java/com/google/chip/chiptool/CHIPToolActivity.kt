@@ -91,6 +91,7 @@ class CHIPToolActivity :
     super.onCreate(savedInstanceState)
     setContentView(R.layout.top_activity)
 
+
     if (savedInstanceState == null) {
       // Relaunching from Recents redelivers the task's original intent; never replay an automated
       // commissioning request (and its credentials) that way.

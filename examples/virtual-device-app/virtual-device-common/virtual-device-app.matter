@@ -4170,43 +4170,6 @@ endpoint 1 {
     handle command ClearCredential;
   }
 
-  server cluster WindowCovering {
-    callback attribute type default = 0x00;
-    callback attribute physicalClosedLimitLift;
-    callback attribute physicalClosedLimitTilt;
-    callback attribute currentPositionLift;
-    callback attribute currentPositionTilt;
-    callback attribute numberOfActuationsLift;
-    callback attribute numberOfActuationsTilt;
-    callback attribute configStatus default = 0x03;
-    callback attribute currentPositionLiftPercentage;
-    callback attribute currentPositionTiltPercentage;
-    callback attribute operationalStatus;
-    callback attribute targetPositionLiftPercent100ths;
-    callback attribute targetPositionTiltPercent100ths;
-    callback attribute endProductType default = 0x00;
-    callback attribute currentPositionLiftPercent100ths;
-    callback attribute currentPositionTiltPercent100ths;
-    callback attribute installedOpenLimitLift;
-    callback attribute installedClosedLimitLift;
-    callback attribute installedOpenLimitTilt;
-    callback attribute installedClosedLimitTilt;
-    callback attribute mode default = 0x00;
-    callback attribute safetyStatus;
-    callback attribute generatedCommandList;
-    callback attribute acceptedCommandList;
-    callback attribute attributeList;
-    callback attribute featureMap default = 0;
-    callback attribute clusterRevision;
-
-    handle command UpOrOpen;
-    handle command DownOrClose;
-    handle command StopMotion;
-    handle command GoToLiftValue;
-    handle command GoToLiftPercentage;
-    handle command GoToTiltValue;
-    handle command GoToTiltPercentage;
-  }
 
   server cluster ColorControl {
     ram      attribute currentHue default = 0x00;

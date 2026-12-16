@@ -46,6 +46,7 @@
 #include "DiagnosticDataProviderImpl.h"
 #include "DnssdImpl.h"
 #include "NFCCommissioningManagerImpl.h"
+#include "NetworkCommissioningDriver.h"
 
 #if MATTER_TRACING_ENABLED
 #include "tracing.h"
@@ -64,6 +65,25 @@ static bool JavaBytesToUUID(JNIEnv * env, jbyteArray value, chip::Ble::ChipBleUU
 #endif
 
 namespace {
+
+// Payload passed across the ScheduleWork boundary for peripheral GATT writes/subscriptions.
+struct PeripheralWriteContext
+{
+    int connId;
+    uint8_t svcUuid[16];
+    uint8_t charUuid[16];
+    uint8_t * data;
+    size_t len;
+};
+
+struct PeripheralSubscribeContext
+{
+    int connId;
+    bool enabled;
+    uint8_t svcUuid[16];
+    uint8_t charUuid[16];
+};
+
 JavaVM * sJVM = nullptr;
 JniGlobalReference sAndroidChipPlatformExceptionCls;
 jmethodID sOnLogMessageMethod = nullptr;
@@ -195,6 +215,174 @@ JNI_METHOD(void, nativeSetBLEManager)(JNIEnv *, jobject, jobject manager)
     chip::DeviceLayer::StackLock lock;
     chip::DeviceLayer::Internal::BLEMgrImpl().InitializeWithObject(manager);
 #endif // CHIP_DEVICE_CONFIG_ENABLE_CHIPOBLE
+}
+
+// for the CHIPoBLE peripheral (device role)
+JNI_METHOD(void, nativeSetBlePeripheral)(JNIEnv *, jobject, jobject peripheral)
+{
+#if CHIP_DEVICE_CONFIG_ENABLE_CHIPOBLE
+    chip::DeviceLayer::StackLock lock;
+    chip::DeviceLayer::Internal::BLEMgrImpl().SetJavaPeripheral(peripheral);
+#endif // CHIP_DEVICE_CONFIG_ENABLE_CHIPOBLE
+}
+
+// Callbacks from ChipBlePeripheral.java; they run on a Java Binder/GATT thread, so hop onto the
+// CHIP event loop before touching the BLE layer.
+extern "C" JNIEXPORT void JNICALL Java_chip_platform_ChipBlePeripheral_nativeOnConnected(JNIEnv *, jobject, jint connId,
+                                                                                         jint mtu)
+{
+    CHIP_ERROR err = chip::DeviceLayer::PlatformMgr().ScheduleWork(
+        [](intptr_t arg) {
+            chip::DeviceLayer::Internal::BLEMgrImpl().HandlePeripheralConnected(static_cast<int>(arg));
+        },
+        static_cast<intptr_t>(connId));
+    if (err != CHIP_NO_ERROR)
+    {
+        ChipLogError(DeviceLayer, "Failed to schedule peripheral connect: %" CHIP_ERROR_FORMAT, err.Format());
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_chip_platform_ChipBlePeripheral_nativeOnDisconnected(JNIEnv *, jobject,
+                                                                                            jint connId)
+{
+    CHIP_ERROR err = chip::DeviceLayer::PlatformMgr().ScheduleWork(
+        [](intptr_t arg) {
+            chip::DeviceLayer::Internal::BLEMgrImpl().HandlePeripheralDisconnected(static_cast<int>(arg));
+        },
+        static_cast<intptr_t>(connId));
+    if (err != CHIP_NO_ERROR)
+    {
+        ChipLogError(DeviceLayer, "Failed to schedule peripheral disconnect: %" CHIP_ERROR_FORMAT, err.Format());
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_chip_platform_ChipBlePeripheral_nativeOnWrite(JNIEnv * env, jobject, jint connId,
+                                                                                     jbyteArray svcUuid, jbyteArray charUuid,
+                                                                                     jbyteArray data)
+{
+    if (svcUuid == nullptr || charUuid == nullptr || data == nullptr)
+    {
+        return;
+    }
+
+    JniByteArray svcArray(env, svcUuid);
+    JniByteArray charArray(env, charUuid);
+    JniByteArray dataArray(env, data);
+
+    // Copy the payload: the JNI arrays are released when this scope ends but the CHIP stack runs later.
+    const jsize dataLen = dataArray.size();
+    auto * payload      = static_cast<uint8_t *>(chip::Platform::MemoryAlloc(static_cast<size_t>(dataLen)));
+    VerifyOrReturn(payload != nullptr, ChipLogError(DeviceLayer, "OOM for peripheral write"));
+    memcpy(payload, dataArray.data(), static_cast<size_t>(dataLen));
+
+    uint8_t svcBytes[16];
+    uint8_t charBytes[16];
+    memcpy(svcBytes, svcArray.data(), sizeof(svcBytes));
+    memcpy(charBytes, charArray.data(), sizeof(charBytes));
+
+    auto * ctx = chip::Platform::New<PeripheralWriteContext>();
+    if (ctx == nullptr)
+    {
+        chip::Platform::MemoryFree(payload);
+        return;
+    }
+    ctx->connId = static_cast<int>(connId);
+    memcpy(ctx->svcUuid, svcBytes, sizeof(ctx->svcUuid));
+    memcpy(ctx->charUuid, charBytes, sizeof(ctx->charUuid));
+    ctx->data = payload;
+    ctx->len  = static_cast<size_t>(dataLen);
+
+    CHIP_ERROR err = chip::DeviceLayer::PlatformMgr().ScheduleWork(
+        [](intptr_t arg) {
+            auto * writeCtx = reinterpret_cast<PeripheralWriteContext *>(arg);
+            chip::DeviceLayer::Internal::BLEMgrImpl().HandlePeripheralWrite(writeCtx->connId, writeCtx->svcUuid,
+                                                                            writeCtx->charUuid, writeCtx->data, writeCtx->len);
+            chip::Platform::MemoryFree(writeCtx->data);
+            chip::Platform::Delete(writeCtx);
+        },
+        reinterpret_cast<intptr_t>(ctx));
+    if (err != CHIP_NO_ERROR)
+    {
+        chip::Platform::MemoryFree(payload);
+        chip::Platform::Delete(ctx);
+        ChipLogError(DeviceLayer, "Failed to schedule peripheral write: %" CHIP_ERROR_FORMAT, err.Format());
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_chip_platform_ChipBlePeripheral_nativeOnSubscribe(JNIEnv * env, jobject,
+                                                                                        jint connId, jboolean enabled,
+                                                                                        jbyteArray svcUuid, jbyteArray charUuid)
+{
+    if (svcUuid == nullptr || charUuid == nullptr)
+    {
+        return;
+    }
+
+    JniByteArray svcArray(env, svcUuid);
+    JniByteArray charArray(env, charUuid);
+    uint8_t svcBytes[16];
+    uint8_t charBytes[16];
+    memcpy(svcBytes, svcArray.data(), sizeof(svcBytes));
+    memcpy(charBytes, charArray.data(), sizeof(charBytes));
+
+    auto * ctx = chip::Platform::New<PeripheralSubscribeContext>();
+    VerifyOrReturn(ctx != nullptr, ChipLogError(DeviceLayer, "OOM for peripheral subscribe"));
+    ctx->connId  = static_cast<int>(connId);
+    ctx->enabled = (enabled == JNI_TRUE);
+    memcpy(ctx->svcUuid, svcBytes, sizeof(ctx->svcUuid));
+    memcpy(ctx->charUuid, charBytes, sizeof(ctx->charUuid));
+
+    CHIP_ERROR err = chip::DeviceLayer::PlatformMgr().ScheduleWork(
+        [](intptr_t arg) {
+            auto * subCtx = reinterpret_cast<PeripheralSubscribeContext *>(arg);
+            chip::DeviceLayer::Internal::BLEMgrImpl().HandlePeripheralSubscribe(subCtx->connId, subCtx->enabled,
+                                                                                subCtx->svcUuid, subCtx->charUuid);
+            chip::Platform::Delete(subCtx);
+        },
+        reinterpret_cast<intptr_t>(ctx));
+    if (err != CHIP_NO_ERROR)
+    {
+        chip::Platform::Delete(ctx);
+        ChipLogError(DeviceLayer, "Failed to schedule peripheral subscribe: %" CHIP_ERROR_FORMAT, err.Format());
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_chip_platform_ChipBlePeripheral_nativeOnIndicationSent(JNIEnv *, jobject,
+                                                                                             jint connId)
+{
+    CHIP_ERROR err = chip::DeviceLayer::PlatformMgr().ScheduleWork(
+        [](intptr_t arg) {
+            chip::DeviceLayer::Internal::BLEMgrImpl().HandlePeripheralIndicationSent(static_cast<int>(arg));
+        },
+        static_cast<intptr_t>(connId));
+    if (err != CHIP_NO_ERROR)
+    {
+        ChipLogError(DeviceLayer, "Failed to schedule indication ack: %" CHIP_ERROR_FORMAT, err.Format());
+    }
+}
+
+// for NetworkCommissioning WiFiDriver
+JNI_METHOD(void, nativeSetWifiManager)(JNIEnv *, jobject, jobject manager)
+{
+    chip::DeviceLayer::StackLock lock;
+    chip::DeviceLayer::NetworkCommissioning::AndroidWiFiDriver::GetInstance().InitializeWithObject(manager);
+}
+
+// Callback from WifiManagerImpl.onConnectResult(); runs on a Java worker thread, so the
+// driver hops onto the CHIP event loop itself (see AndroidWiFiDriver::OnConnectResult).
+extern "C" JNIEXPORT void JNICALL Java_chip_platform_WifiManagerImpl_onConnectResult(JNIEnv * env, jobject,
+                                                                                     jint status, jstring debugText)
+{
+    if (debugText != nullptr)
+    {
+        JniUtfString debugTextStr(env, debugText);
+        ChipLogProgress(DeviceLayer, "onWifiConnectResult(): status=%d debugText=%s", status, debugTextStr.c_str());
+    }
+    else
+    {
+        ChipLogProgress(DeviceLayer, "onWifiConnectResult(): status=%d", status);
+    }
+    chip::DeviceLayer::NetworkCommissioning::AndroidWiFiDriver::GetInstance().OnConnectResult(status);
 }
 
 JNI_METHOD(void, handleWriteConfirmation)

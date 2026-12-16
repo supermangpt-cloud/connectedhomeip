@@ -200,6 +200,8 @@ static_library("inet") {
     sources += [
       "BasicPacketFilters.h",
       "EndpointQueueFilter.h",
+      "PlatformNetworkBinding.cpp",
+      "PlatformNetworkBinding.h",
       "UDPEndPoint.cpp",
       "UDPEndPoint.h",
       "UDPEndPointImpl${chip_system_config_inet}.h",

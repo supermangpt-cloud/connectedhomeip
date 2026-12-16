@@ -21,3 +21,5 @@
 #include <lib/support/JniReferences.h>
 
 CHIP_ERROR PreServerInit();
+CHIP_ERROR PostServerInit();
+void PreServerShutdown();

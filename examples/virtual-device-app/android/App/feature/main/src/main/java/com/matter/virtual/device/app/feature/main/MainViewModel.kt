@@ -31,9 +31,12 @@ constructor(
 
   init {
     viewModelScope.launch {
+      val commissionedDevice = getCommissionedDeviceUseCase().successOr(Device.Unknown)
       val isCommissioningSequence = isCommissioningSequenceUseCase().successOr(false)
-      if (isCommissioningSequence) {
-        Timber.e("Need factory reset")
+      // Only offer a factory reset when a device is known: on the device list nothing has been
+      // selected yet, so "reset" would have no target.
+      if (isCommissioningSequence && commissionedDevice != Device.Unknown) {
+        Timber.e("Need factory reset for $commissionedDevice")
         _uiState.value =
           MainUiState.Reset(
             messageResId = R.string.dialog_force_factory_reset_message,
@@ -44,7 +47,6 @@ constructor(
       }
 
       val isCommissioningDeviceCompleted = isCommissioningDeviceCompletedUseCase().successOr(false)
-      val commissionedDevice = getCommissionedDeviceUseCase().successOr(Device.Unknown)
 
       if (isCommissioningDeviceCompleted) {
         Timber.d("Go to commissioned device")

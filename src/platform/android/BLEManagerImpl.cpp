@@ -21,6 +21,8 @@
  *          Provides an implementation of the BLEManager singleton object
  *          for Linux platforms.
  */
+#include <platform/CommissionableDataProvider.h>
+#include <platform/DeviceInstanceInfoProvider.h>
 #include <platform/internal/CHIPDeviceLayerInternal.h>
 
 #include <ble/Ble.h>
@@ -169,6 +171,45 @@ bool BLEManagerImpl::_IsAdvertisingEnabled()
 
 CHIP_ERROR BLEManagerImpl::_SetAdvertisingEnabled(bool val)
 {
+    // Device role: ChipBlePeripheral advertises the Matter service so a controller can find us.
+    if (mPeripheralObject.HasValidObjectRef() && mStartAdvertisingMethod != nullptr && mStopAdvertisingMethod != nullptr)
+    {
+        JNIEnv * env = JniReferences::GetInstance().GetEnvForCurrentThread();
+        VerifyOrReturnError(env != nullptr, CHIP_JNI_ERROR_NO_ENV);
+
+        uint16_t discriminator = 0;
+        uint16_t vendorId      = 0;
+        uint16_t productId     = 0;
+        if (auto * commissionableDataProvider = DeviceLayer::GetCommissionableDataProvider(); commissionableDataProvider != nullptr)
+        {
+            (void) commissionableDataProvider->GetSetupDiscriminator(discriminator);
+        }
+        if (auto * instanceInfoProvider = DeviceLayer::GetDeviceInstanceInfoProvider(); instanceInfoProvider != nullptr)
+        {
+            (void) instanceInfoProvider->GetVendorId(vendorId);
+            (void) instanceInfoProvider->GetProductId(productId);
+        }
+
+        {
+            chip::DeviceLayer::StackUnlock unlock;
+            if (val)
+            {
+                env->CallVoidMethod(mPeripheralObject.ObjectRef(), mStartAdvertisingMethod, static_cast<jint>(discriminator),
+                                    static_cast<jint>(vendorId), static_cast<jint>(productId));
+                ChipLogProgress(DeviceLayer, "Peripheral advertising enabled (disc 0x%04x)", discriminator);
+            }
+            else
+            {
+                env->CallVoidMethod(mPeripheralObject.ObjectRef(), mStopAdvertisingMethod);
+                ChipLogProgress(DeviceLayer, "Peripheral advertising disabled");
+            }
+        }
+        if (env->ExceptionCheck())
+        {
+            env->ExceptionDescribe();
+            env->ExceptionClear();
+        }
+    }
     return SetFlag(Flags::kAdvertisingEnabled, val);
 }
 
@@ -201,8 +242,20 @@ CHIP_ERROR BLEManagerImpl::_SetDeviceName(const char * deviceName)
 
 uint16_t BLEManagerImpl::_NumConnections()
 {
-    uint16_t numCons = 0;
-    return numCons;
+    return mPeripheralConnCount;
+}
+
+bool BLEManagerImpl::IsPeripheralConnection(BLE_CONNECTION_OBJECT conId) const
+{
+    const int connId = static_cast<int>(reinterpret_cast<intptr_t>(conId));
+    for (int id : mPeripheralConnIds)
+    {
+        if (id == connId)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void BLEManagerImpl::_OnPlatformEvent(const ChipDeviceEvent * event)
@@ -298,6 +351,17 @@ exit:
 
 CHIP_ERROR BLEManagerImpl::CloseConnection(BLE_CONNECTION_OBJECT conId)
 {
+    if (IsPeripheralConnection(conId) && mPeripheralObject.HasValidObjectRef() && mClosePeripheralMethod != nullptr)
+    {
+        JNIEnv * env = JniReferences::GetInstance().GetEnvForCurrentThread();
+        VerifyOrReturnError(env != nullptr, CHIP_JNI_ERROR_NO_ENV);
+        chip::DeviceLayer::StackUnlock unlock;
+        env->CallBooleanMethod(mPeripheralObject.ObjectRef(), mClosePeripheralMethod,
+                               static_cast<jint>(reinterpret_cast<intptr_t>(conId)));
+        env->ExceptionClear();
+        return CHIP_NO_ERROR;
+    }
+
     chip::DeviceLayer::StackUnlock unlock;
     CHIP_ERROR err = CHIP_NO_ERROR;
     JNIEnv * env   = JniReferences::GetInstance().GetEnvForCurrentThread();
@@ -326,6 +390,18 @@ exit:
 
 uint16_t BLEManagerImpl::GetMTU(BLE_CONNECTION_OBJECT conId) const
 {
+    if (IsPeripheralConnection(conId) && mPeripheralObject.HasValidObjectRef() && mGetPeripheralMtuMethod != nullptr)
+    {
+        JNIEnv * env = JniReferences::GetInstance().GetEnvForCurrentThread();
+        VerifyOrReturnError(env != nullptr, 0);
+        chip::DeviceLayer::StackUnlock unlock;
+        const auto mtu =
+            static_cast<uint16_t>(env->CallIntMethod(mPeripheralObject.ObjectRef(), mGetPeripheralMtuMethod,
+                                                    static_cast<jint>(reinterpret_cast<intptr_t>(conId))));
+        env->ExceptionClear();
+        return mtu;
+    }
+
     chip::DeviceLayer::StackUnlock unlock;
     CHIP_ERROR err = CHIP_NO_ERROR;
     JNIEnv * env   = JniReferences::GetInstance().GetEnvForCurrentThread();
@@ -357,7 +433,38 @@ exit:
 CHIP_ERROR BLEManagerImpl::SendIndication(BLE_CONNECTION_OBJECT conId, const ChipBleUUID * svcId, const Ble::ChipBleUUID * charId,
                                           chip::System::PacketBufferHandle pBuf)
 {
-    return CHIP_ERROR_NOT_IMPLEMENTED;
+    VerifyOrReturnError(mPeripheralObject.HasValidObjectRef() && mNotifyMethod != nullptr, CHIP_ERROR_INCORRECT_STATE);
+    VerifyOrReturnError(!pBuf.IsNull(), CHIP_ERROR_INVALID_ARGUMENT);
+
+    JNIEnv * env = JniReferences::GetInstance().GetEnvForCurrentThread();
+    VerifyOrReturnError(env != nullptr, CHIP_JNI_ERROR_NO_ENV);
+
+    jbyteArray svcIdObj  = nullptr;
+    jbyteArray charIdObj = nullptr;
+    jbyteArray dataObj   = nullptr;
+    jboolean sent        = JNI_FALSE;
+
+    CHIP_ERROR err = JniReferences::GetInstance().N2J_ByteArray(env, svcId->bytes, 16, svcIdObj);
+    VerifyOrExit(err == CHIP_NO_ERROR, );
+
+    err = JniReferences::GetInstance().N2J_ByteArray(env, charId->bytes, 16, charIdObj);
+    VerifyOrExit(err == CHIP_NO_ERROR, );
+
+    err = JniReferences::GetInstance().N2J_ByteArray(env, pBuf->Start(), static_cast<uint16_t>(pBuf->DataLength()), dataObj);
+    VerifyOrExit(err == CHIP_NO_ERROR, );
+
+    {
+        chip::DeviceLayer::StackUnlock unlock;
+        sent = env->CallBooleanMethod(mPeripheralObject.ObjectRef(), mNotifyMethod, static_cast<jint>(
+                                          reinterpret_cast<intptr_t>(conId)),
+                                      svcIdObj, charIdObj, dataObj);
+    }
+    VerifyOrExit(!env->ExceptionCheck(), err = CHIP_JNI_ERROR_EXCEPTION_THROWN);
+    VerifyOrExit(sent == JNI_TRUE, err = CHIP_ERROR_INTERNAL);
+
+exit:
+    env->ExceptionClear();
+    return err;
 }
 
 CHIP_ERROR BLEManagerImpl::SendWriteRequest(BLE_CONNECTION_OBJECT conId, const Ble::ChipBleUUID * svcId,
@@ -539,6 +646,123 @@ CHIP_ERROR BLEManagerImpl::SetFlag(BLEManagerImpl::Flags flag, bool isSet)
     }
 
     return CHIP_NO_ERROR;
+}
+
+// ===== CHIPoBLE peripheral (device role) =====
+
+void BLEManagerImpl::SetJavaPeripheral(jobject peripheral)
+{
+    JNIEnv * env = JniReferences::GetInstance().GetEnvForCurrentThread();
+    VerifyOrReturn(env != nullptr, ChipLogError(DeviceLayer, "No JNIEnv for CHIPoBLE peripheral"));
+
+    VerifyOrReturn(mPeripheralObject.Init(peripheral) == CHIP_NO_ERROR,
+                   ChipLogError(DeviceLayer, "Failed to keep a reference to ChipBlePeripheral"));
+
+    jclass peripheralClass = env->GetObjectClass(peripheral);
+    VerifyOrReturn(peripheralClass != nullptr, ChipLogError(DeviceLayer, "No ChipBlePeripheral class"));
+
+    mStartAdvertisingMethod = env->GetMethodID(peripheralClass, "startAdvertising", "(III)V");
+    mStopAdvertisingMethod  = env->GetMethodID(peripheralClass, "stopAdvertising", "()V");
+    mNotifyMethod           = env->GetMethodID(peripheralClass, "notifyCharacteristic", "(I[B[B[B)Z");
+    mGetPeripheralMtuMethod = env->GetMethodID(peripheralClass, "getMtu", "(I)I");
+    mClosePeripheralMethod  = env->GetMethodID(peripheralClass, "closeConnection", "(I)Z");
+    env->ExceptionClear();
+
+    ChipLogProgress(DeviceLayer, "CHIPoBLE peripheral attached (advertise=%d notify=%d)",
+                    mStartAdvertisingMethod != nullptr, mNotifyMethod != nullptr);
+}
+
+void BLEManagerImpl::HandlePeripheralConnected(int connId)
+{
+    for (int & id : mPeripheralConnIds)
+    {
+        if (id == -1)
+        {
+            id = connId;
+            mPeripheralConnCount++;
+            break;
+        }
+    }
+
+    ChipDeviceEvent event;
+    event.Type = DeviceEventType::kCHIPoBLEConnectionEstablished;
+    PlatformMgr().PostEventOrDie(&event);
+}
+
+void BLEManagerImpl::HandlePeripheralDisconnected(int connId)
+{
+    for (int & id : mPeripheralConnIds)
+    {
+        if (id == connId)
+        {
+            id = -1;
+            if (mPeripheralConnCount > 0)
+            {
+                mPeripheralConnCount--;
+            }
+            break;
+        }
+    }
+
+    HandleConnectionError(reinterpret_cast<void *>(static_cast<intptr_t>(connId)), BLE_ERROR_REMOTE_DEVICE_DISCONNECTED);
+
+    ChipDeviceEvent event;
+    event.Type = DeviceEventType::kCHIPoBLEConnectionClosed;
+    PlatformMgr().PostEventOrDie(&event);
+}
+
+void BLEManagerImpl::HandlePeripheralWrite(int connId, const uint8_t * svcId, const uint8_t * charId, const uint8_t * data,
+                                           size_t len)
+{
+    Ble::ChipBleUUID svcUUID;
+    Ble::ChipBleUUID charUUID;
+    memcpy(svcUUID.bytes, svcId, sizeof(svcUUID.bytes));
+    memcpy(charUUID.bytes, charId, sizeof(charUUID.bytes));
+
+    auto buffer = System::PacketBufferHandle::NewWithData(data, static_cast<uint16_t>(len));
+    VerifyOrReturn(!buffer.IsNull(), ChipLogError(Ble, "Failed to allocate packet buffer for GATT write"));
+
+    BLE_CONNECTION_OBJECT connObj = reinterpret_cast<void *>(static_cast<intptr_t>(connId));
+    if (UUIDsMatch(&CHIP_BLE_CHAR_1_UUID, &charUUID))
+    {
+        // First packet (BTP handshake) arrives on C1.
+        (void) HandleWriteReceived(connObj, &svcUUID, &charUUID, std::move(buffer));
+    }
+    else if (UUIDsMatch(&CHIP_BLE_CHAR_2_UUID, &charUUID))
+    {
+        // Subsequent BTP payloads arrive on C2.
+        (void) HandleIndicationReceived(connObj, &svcUUID, &charUUID, std::move(buffer));
+    }
+    else
+    {
+        ChipLogError(Ble, "Write on unexpected characteristic");
+    }
+}
+
+void BLEManagerImpl::HandlePeripheralSubscribe(int connId, bool enabled, const uint8_t * svcId, const uint8_t * charId)
+{
+    Ble::ChipBleUUID svcUUID;
+    Ble::ChipBleUUID charUUID;
+    memcpy(svcUUID.bytes, svcId, sizeof(svcUUID.bytes));
+    memcpy(charUUID.bytes, charId, sizeof(charUUID.bytes));
+
+    BLE_CONNECTION_OBJECT connObj = reinterpret_cast<void *>(static_cast<intptr_t>(connId));
+    if (enabled)
+    {
+        (void) HandleSubscribeReceived(connObj, &svcUUID, &charUUID);
+    }
+    else
+    {
+        (void) HandleUnsubscribeReceived(connObj, &svcUUID, &charUUID);
+    }
+}
+
+void BLEManagerImpl::HandlePeripheralIndicationSent(int connId)
+{
+    // The GATT indication we sent on C3 was confirmed by the controller; BleLayer treats that as
+    // the BTP send-ack (it validates the characteristic id, so pass the C2 id it expects).
+    (void) HandleIndicationConfirmation(reinterpret_cast<void *>(static_cast<intptr_t>(connId)), &CHIP_BLE_SVC_ID,
+                                        &CHIP_BLE_CHAR_2_UUID);
 }
 
 } // namespace Internal

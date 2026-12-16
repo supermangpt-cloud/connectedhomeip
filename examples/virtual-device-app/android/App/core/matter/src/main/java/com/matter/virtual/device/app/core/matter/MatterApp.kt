@@ -30,11 +30,18 @@ constructor(
 ) {
 
   private var androidChipPlatform: AndroidChipPlatform? = null
+  private var wifiManagerImpl: WifiManagerImpl? = null
   private var chipAppServer: ChipAppServer? = null
   private val deviceEventCallbackList = ArrayList<MatterDeviceEventCallback>()
 
+  /** Device type whose commissionable advertisement is currently on air (null when none). */
+  private var advertisedDeviceTypeId: Int? = null
+
+  private var deviceTypeIdOfCurrentRun: Int? = null
+
   fun start(matterSettings: MatterSettings) {
     Timber.d("start():$matterSettings")
+    deviceTypeIdOfCurrentRun = matterSettings.device.deviceTypeId.toInt()
 
     deviceApp.setCallback(
       object : DeviceAppCallback {
@@ -96,6 +103,17 @@ constructor(
         DiagnosticDataProviderImpl(context)
       )
 
+    // The NetworkCommissioning WiFi driver joins networks on the app's behalf; the Java
+    // implementation is only reachable after the CHIP stack (and its JNI) is up.
+    val wifiManager = WifiManagerImpl(context)
+    // A Matter device must keep receiving mDNS multicast; hold the lock for the whole app lifetime
+    // instead of relying on the framework's transient mdns-daemon lock.
+    wifiManager.acquireMulticastLock()
+    wifiManagerImpl = wifiManager
+    androidChipPlatform?.setWifiManager(wifiManager)
+    // Device role needs a BLE peripheral so a controller can discover and commission us.
+    androidChipPlatform?.setBlePeripheral(ChipBlePeripheral(context))
+
     androidChipPlatform?.updateCommissionableDataProviderData(
       MatterConstants.TEST_SPAKE2P_VERIFIER,
       MatterConstants.TEST_SPAKE2P_SALT,
@@ -133,19 +151,82 @@ constructor(
 
         override fun onCommissioningWindowOpened() {
           Timber.d("onCommissioningWindowOpened()")
+          deviceEventCallbackList.forEach { callback -> callback.onCommissioningWindowOpened() }
         }
 
         override fun onCommissioningWindowClosed() {
           Timber.d("onCommissioningWindowClosed()")
+          deviceEventCallbackList.forEach { callback -> callback.onCommissioningWindowClosed() }
         }
       }
     )
 
     deviceApp.postServerInit(matterSettings.device.deviceTypeId.toInt())
+
+    // Server::Init disables BLE advertising when a fabric already exists, so the QR page of a
+    // re-started or re-paired device would show a window that nobody can reach. Open one explicitly.
+    ensureAdvertisingFor(matterSettings.device.deviceTypeId.toInt(), matterSettings.discriminator)
   }
 
   fun stop() {
+    closeCommissioningWindow()
     chipAppServer?.stopApp()
+  }
+
+  /** Reopens the commissioning window (15 min) so the device can be paired again without a reset. */
+  fun openCommissioningWindow(discriminator: Int): Boolean {
+    val opened = deviceApp.openCommissioningWindow(discriminator, SETUP_PASSCODE, null)
+    Timber.d("openCommissioningWindow():$opened")
+    if (opened) {
+      advertisedDeviceTypeId = deviceTypeIdOfCurrentRun
+      deviceEventCallbackList.forEach { callback -> callback.onCommissioningWindowOpened() }
+    }
+    return opened
+  }
+
+
+  /**
+   * Makes sure the commissionable advertisement belongs to [deviceTypeId]: anything advertising a
+   * different device type (or a stale window) is stopped first, then a window opens with
+   * [discriminator]. Called on every QR page entry, including when the Matter service is already
+   * running, because in that case MatterApp.start() is not called again.
+   */
+  fun ensureAdvertisingFor(deviceTypeId: Int, discriminator: Int) {
+    if (advertisedDeviceTypeId == deviceTypeId && deviceApp.isCommissioningWindowOpen()) {
+      Timber.d("ensureAdvertisingFor(): already advertising deviceType=$deviceTypeId")
+      return
+    }
+
+    deviceApp.closeCommissioningWindow()
+    advertisedDeviceTypeId = null
+
+    // The provider only exposes the discriminator through updateCommissionableDataProviderData();
+    // SetSetupDiscriminator() is not implemented on Android. Refresh it first so the basic
+    // commissioning window advertises this device type's discriminator.
+    androidChipPlatform?.updateCommissionableDataProviderData(
+      MatterConstants.TEST_SPAKE2P_VERIFIER,
+      MatterConstants.TEST_SPAKE2P_SALT,
+      MatterConstants.TEST_SPAKE2P_ITERATION_COUNT,
+      MatterConstants.TEST_SETUP_PASSCODE,
+      discriminator
+    )
+
+    val opened = deviceApp.openCommissioningWindow(discriminator, SETUP_PASSCODE, null)
+    Timber.d("ensureAdvertisingFor(): deviceType=$deviceTypeId disc=$discriminator opened=$opened")
+    if (opened) {
+      advertisedDeviceTypeId = deviceTypeId
+      deviceEventCallbackList.forEach { callback -> callback.onCommissioningWindowOpened() }
+    }
+  }
+
+  fun closeCommissioningWindow() {
+    deviceApp.closeCommissioningWindow()
+    advertisedDeviceTypeId = null
+  }
+
+  /** True while the device advertises for commissioning. */
+  fun isCommissioningWindowOpen(): Boolean {
+    return deviceApp.isCommissioningWindowOpen()
   }
 
   fun reset() {
@@ -166,5 +247,10 @@ constructor(
       Timber.d("Remove")
       this.deviceEventCallbackList.remove(deviceEventCallback)
     }
+  }
+
+  private companion object {
+    // Matches the passcode in the Setup page QR payload (20202021).
+    const val SETUP_PASSCODE = 20202021L
   }
 }

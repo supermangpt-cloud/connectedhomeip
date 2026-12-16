@@ -25,6 +25,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
 @ExperimentalCoroutinesApi
@@ -72,7 +73,13 @@ class BluetoothManager : BleCallback {
           return null
         }
 
-    return withTimeoutOrNull(10000) {
+    Log.i(
+      TAG,
+      "getBluetoothDevice: disc=$discriminator short=$isShortDiscriminator adapterEnabled=${bluetoothAdapter.isEnabled}",
+    )
+
+    val found =
+      withTimeoutOrNull(SCAN_TIMEOUT_MS) {
       callbackFlow {
           val scanCallback =
             object : ScanCallback() {
@@ -104,12 +111,60 @@ class BluetoothManager : BleCallback {
           val scanSettings =
             ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
 
+          Log.i(
+            TAG,
+            "scan filter: disc=$discriminator short=$isShortDiscriminator " +
+              "svcData=${serviceData.joinToString("") { String.format("%02x", it) }} " +
+              "mask=${serviceDataMask.joinToString("") { String.format("%02x", it) }}",
+          )
           Log.i(TAG, "Starting Bluetooth scan")
           scanner.startScan(listOf(scanFilter), scanSettings, scanCallback)
           awaitClose { scanner.stopScan(scanCallback) }
         }
         .first()
+      }
+
+    if (found == null) {
+      Log.w(TAG, "scan finished without a match within ${SCAN_TIMEOUT_MS / 1000}s")
     }
+    return found
+  }
+
+  /** Diagnostic: scans without any filter for [durationMs] and logs every advertisement seen. */
+  suspend fun scanAll(durationMs: Long = 25000) {
+    val scanner =
+      bluetoothAdapter.bluetoothLeScanner
+        ?: run {
+          Log.w(TAG, "scanAll: no bluetooth scanner")
+          return
+        }
+    val scanSettings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+    val callback =
+      object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+          val record = result.scanRecord
+          val uuids = record?.serviceUuids?.joinToString(",") { it.uuid.toString() }
+          val svcData =
+            record?.serviceData?.entries?.joinToString(";") { entry ->
+              entry.key.uuid.toString() + "=" +
+                entry.value.joinToString("") { b -> String.format("%02x", b) }
+            }
+          Log.i(
+            TAG,
+            "scanAll: addr=${result.device.address} name=${result.device.name} " +
+              "rssi=${result.rssi} uuids=[$uuids] svcData=[$svcData]",
+          )
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+          Log.w(TAG, "scanAll failed: $errorCode")
+        }
+      }
+    Log.i(TAG, "scanAll: starting unfiltered scan for ${durationMs / 1000}s")
+    scanner.startScan(null, scanSettings, callback)
+    delay(durationMs)
+    scanner.stopScan(callback)
+    Log.i(TAG, "scanAll: finished")
   }
 
   /**
@@ -244,6 +299,10 @@ class BluetoothManager : BleCallback {
   companion object {
     private const val TAG = "chip.BluetoothManager"
     private const val CHIP_UUID = "0000FFF6-0000-1000-8000-00805F9B34FB"
+
+    // Matches CHIP_CONFIG_SETUP_CODE_PAIRER_DISCOVERY_TIMEOUT_SECS so the QR flow waits as long
+    // as the SDK-driven flow does.
+    private const val SCAN_TIMEOUT_MS = 30_000L
   }
 
   override fun onCloseBleComplete(connId: Int) {

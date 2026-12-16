@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.Toast
 import android.view.ViewGroup
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -37,6 +38,17 @@ class QrcodeFragment : Fragment() {
 
   private lateinit var onBackPressedCallback: OnBackPressedCallback
 
+  private fun showWindowClosed(closed: Boolean) {
+    if (!isAdded) {
+      return
+    }
+    binding.windowClosedPanel.visibility = if (closed) View.VISIBLE else View.GONE
+    binding.qrContent.visibility = if (closed) View.GONE else View.VISIBLE
+    if (closed) {
+      binding.progressBar.visibility = View.GONE
+    }
+  }
+
   override fun onCreateView(
     inflater: LayoutInflater,
     container: ViewGroup?,
@@ -54,6 +66,20 @@ class QrcodeFragment : Fragment() {
   override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
     Timber.d("Hit")
     super.onViewCreated(view, savedInstanceState)
+
+    // Keep the QR page in sync with the real commissioning window: when the window closes the BLE
+    // advertisement stops, so a QR page that nobody can scan must not stay on screen silently.
+    viewModel.windowOpen.observe(viewLifecycleOwner) { open -> showWindowClosed(!open) }
+    binding.reopenWindowBtn.setOnClickListener {
+      viewModel.reopenCommissioningWindow { opened ->
+        Toast.makeText(
+            requireContext(),
+            if (opened) "配网窗口已重新打开（15 分钟）" else "打开配网窗口失败",
+            Toast.LENGTH_SHORT
+          )
+          .show()
+      }
+    }
 
     (activity as AppCompatActivity).setSupportActionBar(binding.toolbar)
     (activity as AppCompatActivity).supportActionBar?.setDisplayHomeAsUpEnabled(true)

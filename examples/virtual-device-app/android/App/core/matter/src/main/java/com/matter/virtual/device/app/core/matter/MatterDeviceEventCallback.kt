@@ -12,4 +12,8 @@ interface MatterDeviceEventCallback {
     Timber.e("onCommissioningSessionEstablishmentError:$errorCode")
 
   fun onFabricRemoved() = Timber.d("onFabricRemoved")
+
+  fun onCommissioningWindowOpened() = Timber.d("onCommissioningWindowOpened")
+
+  fun onCommissioningWindowClosed() = Timber.d("onCommissioningWindowClosed")
 }

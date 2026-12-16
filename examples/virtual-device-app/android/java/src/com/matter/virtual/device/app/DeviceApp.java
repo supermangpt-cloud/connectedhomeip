@@ -53,6 +53,15 @@ public class DeviceApp {
   // called after Matter server is initiated
   public native void postServerInit(int deviceTypeId);
 
+  // Opens a basic commissioning window so an already commissioned device can be paired again.
+  // Returns false when the window could not be opened.
+  public native boolean openCommissioningWindow(int discriminator, long setupPin, String saltBase64);
+
+  // Closes the commissioning window (stops BLE advertising for commissioning).
+  public native boolean closeCommissioningWindow();
+
+  public native boolean isCommissioningWindowOpen();
+
   public native void setDACProvider(DACProvider provider);
 
   public native void setOnOffManager(int endpoint, OnOffManager manager);

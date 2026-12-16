@@ -27,13 +27,18 @@
 #include "credentials/DeviceAttestationCredsProvider.h"
 #include <app/app-platform/ContentAppPlatform.h>
 #include <app/server/Dnssd.h>
+#include <app/FailSafeContext.h>
+#include <app/server/Server.h>
+#include <system/SystemClock.h>
 #include <app/server/java/AndroidAppServerWrapper.h>
 #include <credentials/examples/DeviceAttestationCredsExample.h>
+#include <crypto/CHIPCryptoPAL.h>
 #include <jni.h>
 #include <lib/core/CHIPError.h>
 #include <lib/support/CHIPJNIError.h>
 #include <lib/support/JniReferences.h>
 #include <lib/support/JniTypeWrappers.h>
+#include <platform/CommissionableDataProvider.h>
 
 using namespace chip;
 using namespace chip::app;
@@ -126,7 +131,7 @@ JNI_METHOD(void, preServerInit)(JNIEnv *, jobject app)
     chip::DeviceLayer::StackLock lock;
     ChipLogProgress(Zcl, "DeviceAppJNI::preServerInit");
 
-    PreServerInit();
+    (void) PreServerInit();
 }
 
 JNI_METHOD(void, postServerInit)(JNIEnv *, jobject app, jint deviceTypeId)
@@ -135,7 +140,64 @@ JNI_METHOD(void, postServerInit)(JNIEnv *, jobject app, jint deviceTypeId)
     ChipLogProgress(Zcl, "DeviceAppJNI::postServerInit");
 
     gDeviceTypeIds[0].deviceTypeId = static_cast<uint16_t>(deviceTypeId);
-    emberAfSetDeviceTypeList(1, Span<const EmberAfDeviceType>(gDeviceTypeIds));
+    (void) emberAfSetDeviceTypeList(1, Span<const EmberAfDeviceType>(gDeviceTypeIds));
+    CHIP_ERROR err = PostServerInit();
+    if (err != CHIP_NO_ERROR)
+    {
+        // Losing NetworkCommissioning must not kill the process; the app shows the failure and the
+        // user can retry instead of the whole UI dying.
+        ChipLogError(Zcl, "postServerInit failed: %" CHIP_ERROR_FORMAT, err.Format());
+    }
+}
+
+namespace {
+// Long enough to finish a manual pairing flow without keeping BLE advertising forever.
+constexpr uint32_t kCommissioningWindowTimeoutSecs = 15 * 60;
+} // namespace
+
+JNI_METHOD(jboolean, openCommissioningWindow)(JNIEnv *, jobject, jint discriminator, jlong setupPin, jstring saltBase64)
+{
+    chip::DeviceLayer::StackLock lock;
+    (void) setupPin;
+    (void) saltBase64;
+
+    auto & windowManager = chip::Server::GetInstance().GetCommissioningWindowManager();
+    auto & failSafe      = chip::Server::GetInstance().GetFailSafeContext();
+
+    // A window left open for another device type keeps the fail-safe armed, and opening a new one
+    // then fails with INCORRECT_STATE. Stop the old window first.
+    if (windowManager.IsCommissioningWindowOpen())
+    {
+        windowManager.CloseCommissioningWindow();
+        ChipLogProgress(Zcl, "openCommissioningWindow: closed previous window");
+    }
+    if (!failSafe.IsFailSafeFullyDisarmed())
+    {
+        failSafe.DisarmFailSafe();
+        ChipLogProgress(Zcl, "openCommissioningWindow: disarmed leftover fail-safe");
+    }
+
+    // GetCommissionableDataProvider() aborts when the stack is not initialized, so it is not read
+    // here; the caller refreshes it through updateCommissionableDataProviderData() beforehand.
+    CHIP_ERROR err = windowManager.OpenBasicCommissioningWindow(chip::System::Clock::Seconds32(kCommissioningWindowTimeoutSecs));
+    ChipLogProgress(Zcl, "openCommissioningWindow: requested=0x%04x err=%" CHIP_ERROR_FORMAT,
+                    static_cast<unsigned>(discriminator), err.Format());
+    return err == CHIP_NO_ERROR ? JNI_TRUE : JNI_FALSE;
+}
+
+JNI_METHOD(jboolean, isCommissioningWindowOpen)(JNIEnv *, jobject)
+{
+    chip::DeviceLayer::StackLock lock;
+    return chip::Server::GetInstance().GetCommissioningWindowManager().IsCommissioningWindowOpen() ? JNI_TRUE
+                                                                                                  : JNI_FALSE;
+}
+
+JNI_METHOD(jboolean, closeCommissioningWindow)(JNIEnv *, jobject)
+{
+    chip::DeviceLayer::StackLock lock;
+    chip::Server::GetInstance().GetCommissioningWindowManager().CloseCommissioningWindow();
+    ChipLogProgress(Zcl, "DeviceAppJNI::closeCommissioningWindow");
+    return JNI_TRUE;
 }
 
 JNI_METHOD(void, setDACProvider)(JNIEnv *, jobject, jobject provider)

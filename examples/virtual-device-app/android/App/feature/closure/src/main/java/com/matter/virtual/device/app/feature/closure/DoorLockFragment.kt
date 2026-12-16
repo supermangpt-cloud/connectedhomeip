@@ -10,6 +10,12 @@ import com.matter.virtual.device.app.core.model.matter.LockState
 import com.matter.virtual.device.app.core.ui.BaseFragment
 import com.matter.virtual.device.app.core.ui.databinding.LayoutAppbarBinding
 import com.matter.virtual.device.app.feature.closure.databinding.FragmentDoorLockBinding
+import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
+import com.matter.virtual.device.app.core.common.successOr
+import com.matter.virtual.device.app.core.domain.usecase.matter.OpenCommissioningWindowUseCase
+import javax.inject.Inject
+import kotlinx.coroutines.launch
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.decodeFromString
@@ -28,6 +34,8 @@ class DoorLockFragment :
     val args: DoorLockFragmentArgs by navArgs()
     matterSettings = Json.decodeFromString(args.setting)
   }
+
+  @Inject lateinit var openCommissioningWindowUseCase: OpenCommissioningWindowUseCase
 
   override fun setupAppbar(): LayoutAppbarBinding = binding.appbar
 

@@ -6,6 +6,13 @@ import com.matter.virtual.device.app.core.model.databinding.ButtonData
 import com.matter.virtual.device.app.core.ui.BaseFragment
 import com.matter.virtual.device.app.core.ui.databinding.LayoutAppbarBinding
 import com.matter.virtual.device.app.feature.control.databinding.FragmentOnOffSwitchBinding
+import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
+import com.matter.virtual.device.app.core.common.successOr
+import com.matter.virtual.device.app.core.domain.usecase.matter.OpenCommissioningWindowUseCase
+import javax.inject.Inject
+import kotlinx.coroutines.launch
+import com.matter.virtual.device.app.core.domain.usecase.matter.GetDiscriminatorUseCase
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.decodeFromString
@@ -24,11 +31,27 @@ class OnOffSwitchFragment :
     matterSettings = Json.decodeFromString(args.setting)
   }
 
+  @Inject lateinit var openCommissioningWindowUseCase: OpenCommissioningWindowUseCase
+
+  @Inject lateinit var getDiscriminatorUseCase: GetDiscriminatorUseCase
+
   override fun setupAppbar(): LayoutAppbarBinding = binding.appbar
 
   override fun setupUi() {
     /** title text */
     binding.appbar.toolbarTitle.text = getString(matterSettings.device.deviceNameResId)
+
+    binding.reopenCommissioningBtn.setOnClickListener {
+      lifecycleScope.launch {
+        val opened = openCommissioningWindowUseCase(getDiscriminatorUseCase()).successOr(false)
+        Toast.makeText(
+            requireContext(),
+            if (opened) "配网窗口已打开（15 分钟），可用设备二维码或手动码配网" else "打开配网窗口失败",
+            Toast.LENGTH_LONG
+          )
+          .show()
+      }
+    }
 
     /** OnOff layout */
     binding.onOffSwitchOnOffLayout.buttonData =

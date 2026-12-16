@@ -55,6 +55,14 @@ public:
     void OnConnectSuccess(void * appState, BLE_CONNECTION_OBJECT connObj);
     void OnConnectFailed(void * appState, CHIP_ERROR err);
 
+    // CHIPoBLE peripheral (device role), driven by ChipBlePeripheral.java.
+    void SetJavaPeripheral(jobject peripheral);
+    void HandlePeripheralConnected(int connId);
+    void HandlePeripheralDisconnected(int connId);
+    void HandlePeripheralWrite(int connId, const uint8_t * svcId, const uint8_t * charId, const uint8_t * data, size_t len);
+    void HandlePeripheralSubscribe(int connId, bool enabled, const uint8_t * svcId, const uint8_t * charId);
+    void HandlePeripheralIndicationSent(int connId);
+
 private:
     // ===== Members that implement the BLEManager internal interface.
 
@@ -67,6 +75,7 @@ private:
     CHIP_ERROR _GetDeviceName(char * buf, size_t bufSize);
     CHIP_ERROR _SetDeviceName(const char * deviceName);
     uint16_t _NumConnections();
+    bool IsPeripheralConnection(BLE_CONNECTION_OBJECT conId) const;
     void _OnPlatformEvent(const ChipDeviceEvent * event);
     BleLayer * _GetBleLayer();
 
@@ -92,6 +101,17 @@ private:
     void NewConnection(BleLayer * bleLayer, void * appState, const SetupDiscriminator & connDiscriminator) override;
     void NewConnection(BleLayer * bleLayer, void * appState, BLE_CONNECTION_OBJECT connObj) override{};
     CHIP_ERROR CancelConnection() override;
+
+    // ===== Peripheral state (ChipBlePeripheral.java).
+    static constexpr int kMaxPeripheralConnections = 4;
+    JniGlobalReference mPeripheralObject;
+    jmethodID mStartAdvertisingMethod  = nullptr;
+    jmethodID mStopAdvertisingMethod   = nullptr;
+    jmethodID mNotifyMethod            = nullptr;
+    jmethodID mGetPeripheralMtuMethod  = nullptr;
+    jmethodID mClosePeripheralMethod   = nullptr;
+    int mPeripheralConnIds[kMaxPeripheralConnections] = { -1, -1, -1, -1 };
+    uint16_t mPeripheralConnCount                     = 0;
 
     // ===== Members for internal use by the following friends.
 
